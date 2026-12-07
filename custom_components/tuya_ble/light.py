@@ -17,6 +17,7 @@ from homeassistant.components.light.const import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import color as color_util
 
@@ -28,7 +29,7 @@ from .devices import (
     TuyaBLEEntity,
     TuyaBLEProductInfo,
 )
-from .tuya_ble import TuyaBLEDataPointType, TuyaBLEDevice
+from .tuya_ble import BLE_CONNECTION_EXCEPTIONS, TuyaBLEDataPointType, TuyaBLEDevice
 from .util import remap_value
 
 
@@ -340,11 +341,10 @@ class TuyaBLELight(TuyaBLEEntity, LightEntity):
             })
         return commands
 
-    def turn_on(self, **kwargs: Any) -> None:
-        """Turn on the light."""
-        if self._write_handler is not None:
-            self.hass.create_task(self.async_turn_on(**kwargs))
-            return
+    def _turn_on_commands(
+        self, kwargs: dict[str, Any]
+    ) -> list[tuple[int, TuyaBLEDataPointType, bytes | bool | int | str]]:
+        """Build the data point writes for a turn-on call."""
         commands: list[dict[str, Any]] = []
 
         if self._mapping.switch_dp_id != 0:
@@ -412,33 +412,61 @@ class TuyaBLELight(TuyaBLEEntity, LightEntity):
                 "value": value,
             })
 
-        if commands:
-            self.send_multiple_dp_values([
-                (command["dp_id"], command["dp_type"], command["value"])
-                for command in commands
-            ])
+        return [
+            (command["dp_id"], command["dp_type"], command["value"])
+            for command in commands
+        ]
+
+    def _turn_off_commands(
+        self,
+    ) -> list[tuple[int, TuyaBLEDataPointType, bytes | bool | int | str]]:
+        """Build the data point writes for a turn-off call."""
+        if self._mapping.switch_dp_id == 0:
+            return []
+        return [(self._mapping.switch_dp_id, TuyaBLEDataPointType.DT_BOOL, False)]
+
+    def turn_on(self, **kwargs: Any) -> None:
+        """Turn on the light without waiting for the device."""
+        if self._write_handler is not None:
+            self.hass.create_task(self.async_turn_on(**kwargs))
+            return
+        if commands := self._turn_on_commands(kwargs):
+            self.send_multiple_dp_values(commands)
 
     def turn_off(self, **kwargs: Any) -> None:
-        """Turn off the light."""
+        """Turn off the light without waiting for the device."""
         if self._write_handler is not None:
             self.hass.create_task(self.async_turn_off(**kwargs))
             return
-        if self._mapping.switch_dp_id != 0:
-            self.send_multiple_dp_values([
-                (self._mapping.switch_dp_id, TuyaBLEDataPointType.DT_BOOL, False)
-            ])
+        if commands := self._turn_off_commands():
+            self.send_multiple_dp_values(commands)
+
+    async def _async_write(
+        self,
+        commands: list[tuple[int, TuyaBLEDataPointType, bytes | bool | int | str]],
+    ) -> None:
+        """Await a batch write so a BLE failure reaches the service caller."""
+        if not commands:
+            return
+        try:
+            await self.async_send_multiple_dp_values(commands)
+        except BLE_CONNECTION_EXCEPTIONS as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="light_command_failed",
+            ) from err
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Await descriptor writes so BLE failures reach the service caller."""
+        """Turn on the light and wait for the device to take the command."""
         if self._write_handler is None:
-            await super().async_turn_on(**kwargs)
+            await self._async_write(self._turn_on_commands(kwargs))
             return
         await self._write_handler(self.device, self._mapping, True, kwargs)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Await descriptor turn-off writes."""
+        """Turn off the light and wait for the device to take the command."""
         if self._write_handler is None:
-            await super().async_turn_off(**kwargs)
+            await self._async_write(self._turn_off_commands())
             return
         await self._write_handler(self.device, self._mapping, False, kwargs)
 

@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, patch
+
 from homeassistant.components.light import (
     LightEntityDescription,
 )
 from homeassistant.components.light.const import ColorMode
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+import pytest
 
 from custom_components.tuya_ble import light
 from custom_components.tuya_ble.device_registry import get_registry
@@ -20,6 +24,7 @@ from custom_components.tuya_ble.tuya_ble import (
     TuyaBLEDataPointType,
     TuyaBLEDevice,
 )
+from custom_components.tuya_ble.tuya_ble.exceptions import TuyaBLEDeviceError
 from custom_components.tuya_ble.tuya_ble.manager import TuyaBLEDeviceCredentials
 from tests.conftest import add_dp, build_context, connect
 
@@ -795,3 +800,48 @@ async def test_erx2ivxa_descriptor_uses_brightness_dp_in_color_mode() -> None:
     assert light_desc.extra["color_temp_dp_id"] == 0
     assert light_desc.extra["brightness_min"] == 10
     assert light_desc.extra["brightness_max"] == 1000
+
+
+# --- awaited writes ---
+
+
+async def test_async_turn_on_awaits_the_write(hass: HomeAssistant) -> None:
+    """The service call waits for the batch write."""
+    device, coordinator, product = build_context(hass)
+    entity = _make_entity(hass, device, coordinator, product)
+    with patch.object(device, "set_multiple_values", AsyncMock()) as send:
+        await entity.async_turn_on(brightness=255)
+    send.assert_awaited_once_with({1: True, 3: 1000})
+
+
+async def test_async_turn_off_awaits_the_write(hass: HomeAssistant) -> None:
+    """Turning off waits for the switch write."""
+    device, coordinator, product = build_context(hass)
+    entity = _make_entity(hass, device, coordinator, product)
+    with patch.object(device, "set_multiple_values", AsyncMock()) as send:
+        await entity.async_turn_off()
+    send.assert_awaited_once_with({1: False})
+
+
+async def test_async_turn_off_without_switch_dp_sends_nothing(
+    hass: HomeAssistant,
+) -> None:
+    """A light with no switch data point has nothing to write on turn off."""
+    device, coordinator, product = build_context(hass)
+    entity = _make_entity(hass, device, coordinator, product, switch_dp_id=0)
+    with patch.object(device, "set_multiple_values", AsyncMock()) as send:
+        await entity.async_turn_off()
+    send.assert_not_awaited()
+
+
+async def test_async_turn_on_reports_a_ble_failure(hass: HomeAssistant) -> None:
+    """A failed write reaches the service caller as a translated error."""
+    device, coordinator, product = build_context(hass)
+    entity = _make_entity(hass, device, coordinator, product)
+    failing = AsyncMock(side_effect=TuyaBLEDeviceError(0))
+    with (
+        patch.object(device, "set_multiple_values", failing),
+        pytest.raises(HomeAssistantError) as err,
+    ):
+        await entity.async_turn_on()
+    assert err.value.translation_key == "light_command_failed"
