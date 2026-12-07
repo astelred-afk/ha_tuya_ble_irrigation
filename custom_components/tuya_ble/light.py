@@ -58,6 +58,13 @@ class TuyaBLECategoryLightMapping:
     mapping: list[TuyaBLELightMapping] | None = None
 
 
+# The colour temperature range the data point scale maps onto. Home Assistant
+# only reads the Kelvin limits, so they are derived from these and declared on
+# the entity; without them it offers its 2000 K default minimum, which lies
+# outside the device scale.
+_MIN_MIREDS = 153
+_MAX_MIREDS = 370
+
 # Tuya's standard `work_mode` table, the same template the descriptors take
 # their data point ids from: white, colour, scene, music.
 _WORK_MODE_INDEX: dict[str, int] = {"white": 0, "colour": 1}
@@ -155,8 +162,14 @@ class TuyaBLELight(TuyaBLEEntity, LightEntity):
 
     entity_description: LightEntityDescription
 
-    _attr_min_mireds = 153
-    _attr_max_mireds = 370
+    _attr_min_mireds = _MIN_MIREDS
+    _attr_max_mireds = _MAX_MIREDS
+    _attr_min_color_temp_kelvin = color_util.color_temperature_mired_to_kelvin(
+        _MAX_MIREDS
+    )
+    _attr_max_color_temp_kelvin = color_util.color_temperature_mired_to_kelvin(
+        _MIN_MIREDS
+    )
 
     def __init__(
         self,
@@ -340,6 +353,17 @@ class TuyaBLELight(TuyaBLEEntity, LightEntity):
             })
         return commands
 
+    def _colour_to_keep(self, kwargs: dict[str, Any]) -> tuple[float, float] | None:
+        """Return the current colour when a call only changes its brightness."""
+        if (
+            ATTR_BRIGHTNESS not in kwargs
+            or ATTR_COLOR_TEMP_KELVIN in kwargs
+            or self._mapping.brightness_dp_in_color_mode
+            or self.color_mode != ColorMode.HS
+        ):
+            return None
+        return self.hs_color
+
     def turn_on(self, **kwargs: Any) -> None:
         """Turn on the light."""
         if self._write_handler is not None:
@@ -361,6 +385,12 @@ class TuyaBLELight(TuyaBLEEntity, LightEntity):
         colour_requested = (
             ATTR_HS_COLOR in kwargs and self._mapping.color_data_dp_id != 0
         )
+        if not colour_requested and (hs_color := self._colour_to_keep(kwargs)):
+            # In colour mode the brightness is the V field of the colour data;
+            # the white brightness data point does not dim the colour, so keep
+            # the current hue and saturation and write the new brightness there.
+            kwargs = {**kwargs, ATTR_HS_COLOR: hs_color}
+            colour_requested = True
 
         if (
             not colour_requested
@@ -375,8 +405,14 @@ class TuyaBLELight(TuyaBLEEntity, LightEntity):
                     "dp_type": mode_dp_type,
                     "value": mode_value,
                 })
-            mireds = color_util.color_temperature_kelvin_to_mired(
-                kwargs[ATTR_COLOR_TEMP_KELVIN]
+            mireds = min(
+                max(
+                    color_util.color_temperature_kelvin_to_mired(
+                        kwargs[ATTR_COLOR_TEMP_KELVIN]
+                    ),
+                    self._attr_min_mireds,
+                ),
+                self._attr_max_mireds,
             )
             value = round(
                 remap_value(
