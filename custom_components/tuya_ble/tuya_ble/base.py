@@ -664,6 +664,11 @@ class TuyaBLEDevice(TuyaBLEProtocol, TuyaBLEConnectionProfile):
             if self._await_fd50_identity():
                 raise TuyaBLEDeviceError(0)
             await self._connect_with_retries()
+        if self._expected_disconnect:
+            # Stopped while connecting: the attempt gave up on purpose, so there
+            # is no failure to report.
+            _LOGGER.debug("%s: Connection attempt stopped", self.address)
+            return
         self._log_connection_status()
 
     def _is_ready(self) -> bool:

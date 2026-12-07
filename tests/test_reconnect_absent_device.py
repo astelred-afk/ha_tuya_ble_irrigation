@@ -677,3 +677,17 @@ async def test_released_late_link_is_not_closed_again(
         assert replacement._is_ready()
     finally:
         await replacement.stop()
+
+
+async def test_stopped_queued_connection_logs_no_error(
+    firmware: AbsentFirmware, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A connection attempt given up because of a stop is not reported as an error."""
+    firmware.advertising = True
+    stopped = _paired_device()
+    async with base_module.global_connect_lock:
+        attempt = asyncio.create_task(stopped.update())
+        await asyncio.sleep(0.02)
+        await stopped.stop()
+    await attempt
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
