@@ -677,3 +677,20 @@ async def test_released_late_link_is_not_closed_again(
         assert replacement._is_ready()
     finally:
         await replacement.stop()
+
+
+def test_connect_lock_is_shared_per_adapter() -> None:
+    """Attempts through one adapter share a lock; other adapters get their own."""
+    hci0 = BLEDevice("AA:BB:CC:DD:EE:01", None, {"source": "hci0"})
+    hci0_other = BLEDevice("AA:BB:CC:DD:EE:02", None, {"source": "hci0"})
+    proxy = BLEDevice("AA:BB:CC:DD:EE:03", None, {"source": "11:22:33:44:55:66"})
+    unknown = BLEDevice("AA:BB:CC:DD:EE:04", None, {})
+    assert base_module.connect_lock_for(hci0) is base_module.connect_lock_for(
+        hci0_other
+    )
+    assert base_module.connect_lock_for(proxy) is not base_module.connect_lock_for(hci0)
+    assert base_module.connect_lock_for(unknown) is base_module.global_connect_lock
+    assert (
+        base_module.connect_lock_for(BLEDevice("AA:BB:CC:DD:EE:05", None, None))
+        is base_module.global_connect_lock
+    )
